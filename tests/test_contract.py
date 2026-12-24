@@ -32,3 +32,10 @@ def test_late_event_cannot_change_an_earlier_prediction():
         payload={"code": "SOURCE_TIMEOUT"},
     )
     assert History([run], []).one(run) == History([run], [event]).one(run)
+    incremental = History([run], [])
+    before = incremental.one(run)
+    assert incremental.append_events([event])
+    assert incremental.one(run) == before
+    out_of_order = dict(event, event_id="e0", observed_at="2025-11-01T09:20:00Z")
+    assert not incremental.append_events([out_of_order])
+    assert incremental.one(run) == before

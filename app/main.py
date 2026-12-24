@@ -19,6 +19,7 @@ from app.features import History, baseline_flags
 
 
 lock = RLock()
+_history = None
 
 
 @asynccontextmanager
@@ -41,9 +42,11 @@ async def invalid_request(_request, _error):
     return failure("INVALID_REQUEST", "Передайте массив строк run_ids")
 
 
-@lru_cache(maxsize=1)
 def history():
-    return History(*store.observations())
+    global _history
+    if _history is None:
+        _history = History(*store.observations())
+    return _history
 
 
 @lru_cache(maxsize=1)
@@ -52,10 +55,14 @@ def artifact():
 
 
 def ingest(dataset, contents):
+    global _history
     with lock:
-        result = store.import_file(dataset, contents)
-        if result["accepted"] and dataset != "outcomes":
-            history.cache_clear()
+        result, accepted = store.import_file(dataset, contents)
+        if _history is not None:
+            if dataset == "runs":
+                _history.runs.update((row["run_id"], row) for row in accepted)
+            elif dataset == "events" and not _history.append_events(accepted):
+                _history = None
         return result
 
 
@@ -89,11 +96,11 @@ class Batch(BaseModel):
 def rows(payload):
     with lock:
         data = history()
-    return [
-        (key, data.one(data.runs[key]))
-        for key in dict.fromkeys(payload.run_ids)
-        if key in data.runs
-    ]
+        return [
+            (key, data.one(data.runs[key]))
+            for key in dict.fromkeys(payload.run_ids)
+            if key in data.runs
+        ]
 
 
 @app.post("/features")

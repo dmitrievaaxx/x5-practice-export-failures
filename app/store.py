@@ -124,11 +124,14 @@ def validate(dataset, row, known_runs):
 
 
 def checked_rows(dataset, payload, known_runs, existing=None):
-    reader = parse(dataset, payload)
+    return validate_rows(dataset, parse(dataset, payload), known_runs, existing)
+
+
+def validate_rows(dataset, entries, known_runs, existing=None):
     keys = set(existing or ())
     records, errors = [], []
     skipped = 0
-    for pos, entry in enumerate(reader, 1):
+    for pos, entry in enumerate(entries, 1):
         row = {field: (entry.get(field) or "").strip() for field in FIELDS[dataset]}
         error = validate(dataset, row, known_runs)
         if error:
@@ -152,22 +155,32 @@ def checked_rows(dataset, payload, known_runs, existing=None):
 
 
 def import_file(dataset, payload):
+    incoming = list(parse(dataset, payload))
+    primary = FIELDS[dataset][0]
+    requested_keys = list({(entry.get(primary) or "").strip() for entry in incoming})
+    referenced_runs = (
+        list({(entry.get("run_id") or "").strip() for entry in incoming})
+        if dataset != "runs"
+        else []
+    )
     with connect() as db:
         db.execute("SELECT pg_advisory_xact_lock(8850356)")
         current = db.execute(
-            "SELECT dataset, record_key FROM export_records WHERE dataset IN ('runs', %s)",
-            (dataset,),
+            """SELECT dataset, record_key FROM export_records
+               WHERE (dataset = %s AND record_key = ANY(%s))
+                  OR (dataset = 'runs' AND record_key = ANY(%s))""",
+            (dataset, requested_keys, referenced_runs),
         ).fetchall()
         known = {key for name, key in current if name == "runs"}
         existing = {key for name, key in current if name == dataset}
-        rows, result = checked_rows(dataset, payload, known, existing)
+        rows, result = validate_rows(dataset, incoming, known, existing)
         if rows:
             with db.cursor() as cursor:
                 cursor.executemany(
                     "INSERT INTO export_records (dataset, record_key, value) VALUES (%s, %s, %s)",
                     [(dataset, row[FIELDS[dataset][0]], Jsonb(row)) for row in rows],
                 )
-    return result
+    return result, rows
 
 
 def counts():

@@ -16,18 +16,25 @@ class History:
         self.events = defaultdict(list)
         self.sources = defaultdict(list)
         self.finished = defaultdict(list)
-        sources = {}
-        for event in sorted(
-            events, key=lambda row: (row["observed_at"], row["event_id"])
-        ):
+        self.last_event = None
+        self.append_events(events)
+
+    def append_events(self, events):
+        ordered = sorted(events, key=lambda row: (row["observed_at"], row["event_id"]))
+        if not ordered:
+            return True
+        first_event = (ordered[0]["observed_at"], ordered[0]["event_id"])
+        if self.last_event is not None and first_event < self.last_event:
+            return False
+        for event in ordered:
             flow = event["flow_id"]
             observed = moment(event["observed_at"])
             kind = event["event_type"]
             payload = event["payload"]
             run = self.runs.get(event["run_id"])
             if kind == "run_started" and isinstance(payload.get("source"), str):
-                sources[flow] = payload["source"]
-                self.sources[flow].append((observed, sources[flow]))
+                self.sources[flow].append((observed, payload["source"]))
+            flow_sources = self.sources.get(flow)
             signals = [kind]
             if kind == "warning" and payload.get("code") in {
                 "source_lag",
@@ -61,8 +68,10 @@ class History:
             for signal in signals:
                 self.events["flow", flow, signal].append(observed)
                 self.events["all", "", signal].append(observed)
-                if flow in sources:
-                    self.events["source", sources[flow], signal].append(observed)
+                if flow_sources:
+                    self.events["source", flow_sources[-1][1], signal].append(observed)
+        self.last_event = (ordered[-1]["observed_at"], ordered[-1]["event_id"])
+        return True
 
     def window(self, scope, group, signal, cutoff, hours):
         times = self.events.get((scope, group, signal), ())
