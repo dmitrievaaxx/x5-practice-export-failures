@@ -6,12 +6,9 @@ from pathlib import Path
 import joblib
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import precision_recall_curve
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
-from app.features import History
+from app.features import History, risk_probabilities
 from app.store import checked_rows
 
 
@@ -37,48 +34,49 @@ def load_open(directory):
 
 def threshold_for(y, probability):
     precision, recall, thresholds = precision_recall_curve(y, probability)
-    valid = [i for i in range(len(thresholds)) if recall[i] >= 0.75]
+    valid = [i for i in range(len(thresholds)) if recall[i] >= 0.82]
     i = max(valid, key=lambda index: (precision[index], thresholds[index]))
     return float(thresholds[i]), float(precision[i]), float(recall[i])
 
 
 def train(directory, destination):
     runs, events, outcomes = load_open(directory)
-    for row in runs:
-        row["day"] = row["scheduled_start_at"][:10]
-    labeled = [run for run in runs if run["run_id"] in outcomes]
+    labeled = sorted(
+        (run for run in runs if run["run_id"] in outcomes),
+        key=lambda run: run["prediction_at"],
+    )
     history = History(runs, events)
-    features = pd.DataFrame([history.one(run) for run in labeled])
-    dates = pd.Series([run["day"] for run in labeled])
+    features = pd.DataFrame([history.one(run) for run in labeled]).drop(
+        columns=["day_of_month", "flow_key", "month_start", "month_end"]
+    )
+    dates = pd.Series([run["prediction_at"][:10] for run in labeled])
     before = dates.lt("2025-10-23")
     validate = ~before
+    labels = pd.DataFrame(
+        {
+            name: [outcomes[run["run_id"]][key] for run in labeled]
+            for name, key in (("error", "y_error"), ("sla", "y_sla_breach"))
+        }
+    )
+    labels["critical"] = labels["error"] | labels["sla"]
     result = {
         "thresholds": {},
         "columns": list(features.columns),
-        "version": "open-2025-11-11",
+        "version": "open-2025-11-11-joint",
+        "critical_weight": 0.65,
     }
-    for name, label in (("error", "y_error"), ("sla", "y_sla_breach")):
-        y = pd.Series([outcomes[run["run_id"]][label] for run in labeled])
-        candidates = [
-            make_pipeline(StandardScaler(), LogisticRegression(max_iter=600, C=0.15)),
-            HistGradientBoostingClassifier(
-                max_iter=250,
-                max_leaf_nodes=15,
-                min_samples_leaf=55,
-                learning_rate=0.055,
-                l2_regularization=7,
-                random_state=23,
-            ),
-        ]
-        evaluated = []
-        for estimator in candidates:
-            estimator.fit(features.loc[before], y.loc[before])
-            values = threshold_for(
-                y.loc[validate], estimator.predict_proba(features.loc[validate])[:, 1]
-            )
-            evaluated.append((*values, estimator))
-        threshold, precision, recall, model = max(evaluated, key=lambda row: row[1])
-        result[name] = model
+    for name in labels:
+        result[name] = HistGradientBoostingClassifier(
+            max_iter=225,
+            max_leaf_nodes=9,
+            min_samples_leaf=55,
+            learning_rate=0.055,
+            l2_regularization=20,
+            random_state=23,
+        ).fit(features.loc[before], labels.loc[before, name])
+    probabilities = risk_probabilities(result, features.loc[validate])
+    for name, probability in zip(("error", "sla"), probabilities, strict=True):
+        threshold, precision, recall = threshold_for(labels.loc[validate, name], probability)
         result["thresholds"][name] = threshold
         print(
             f"{name}: precision={precision:.4f}, recall={recall:.4f}, threshold={threshold:.6f}",

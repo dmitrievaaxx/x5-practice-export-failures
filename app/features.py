@@ -77,6 +77,11 @@ class History:
         times = self.events.get((scope, group, signal), ())
         return bisect_right(times, cutoff) - bisect_right(times, cutoff - hours * 3600)
 
+    def minutes_since(self, scope, group, signal, cutoff):
+        times = self.events.get((scope, group, signal), ())
+        count = bisect_right(times, cutoff)
+        return min((cutoff - times[count - 1]) / 60, 1440) if count else 1440
+
     def one(self, run):
         cutoff = moment(run["prediction_at"])
         planned = datetime.fromisoformat(run["scheduled_start_at"])
@@ -114,6 +119,13 @@ class History:
                 for hours in windows:
                     result[f"{scope}_{signal}_{hours}h"] = self.window(
                         scope, group, signal, cutoff, hours
+                    )
+                result[f"{scope}_{signal}_last_minutes"] = self.minutes_since(
+                    scope, group, signal, cutoff
+                )
+                for minutes in (10, 30, 60):
+                    result[f"{scope}_{signal}_{minutes}m"] = self.window(
+                        scope, group, signal, cutoff, minutes / 60
                     )
         for code in (
             "SOURCE_TIMEOUT",
@@ -156,3 +168,12 @@ def baseline_flags(features):
     error = features["flow_error_3h"] > 0
     sla = features["source_source_lag_1h"] >= 2
     return int(error), int(sla)
+
+
+def risk_probabilities(artifact, matrix):
+    critical = artifact["critical"].predict_proba(matrix)[:, 1]
+    weight = artifact["critical_weight"]
+    return tuple(
+        (1 - weight) * artifact[name].predict_proba(matrix)[:, 1] + weight * critical
+        for name in ("error", "sla")
+    )

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from starlette.datastructures import UploadFile
 
 from app import store
-from app.features import History, baseline_flags
+from app.features import History, baseline_flags, risk_probabilities
 
 
 lock = RLock()
@@ -128,8 +128,7 @@ def scores(feature_rows):
     matrix = pd.DataFrame(
         [values for _, values in feature_rows], columns=saved["columns"]
     )
-    error = saved["error"].predict_proba(matrix)[:, 1]
-    sla = saved["sla"].predict_proba(matrix)[:, 1]
+    error, sla = risk_probabilities(saved, matrix)
     return [
         {"run_id": key, "p_error": float(pe), "p_sla": float(ps)}
         for (key, _), pe, ps in zip(feature_rows, error, sla, strict=True)
